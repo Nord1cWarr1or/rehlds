@@ -89,7 +89,6 @@ public:
 		unsigned int warnSpeed;    // speedhack warnings accrued towards the punishment
 		unsigned int warnSlow;     // slowmo warnings accrued towards the punishment
 		unsigned int warnAirstuck; // air-stuck warnings accrued towards the punishment
-		unsigned int nullDrops;    // commands dropped by the null-command streak limit
 		unsigned int frozenCmds;   // commands the engine zeroed itself (FL_FROZEN, paused)
 		unsigned int airstuckCount; // spans of commands that kept coming with no game time
 		uint64_t airstuckMs;       // real time of those spans
@@ -127,7 +126,6 @@ private:
 	struct usercmd_state_t {
 		// limits state
 		unsigned int ticksThisFrame;
-		unsigned int consecutiveNullCmds;
 
 		// time accounting (accepted commands only)
 		uint64_t joinTime;
@@ -187,7 +185,6 @@ private:
 		// telemetry (never affects punishment decisions)
 		unsigned int telemWarn[ABUSE_MAX];
 		unsigned int ticksDrops;        // cmds dropped by sv_rehlds_movecmd_max_ticks
-		unsigned int nullDrops;         // cmds dropped by sv_rehlds_movecmd_max_null_streak
 		unsigned int frozenCmds;        // cmds whose msec the engine zeroed itself (FL_FROZEN, paused)
 		unsigned int airstuckCount;     // air-stuck spans
 		unsigned int airstuckWarnings;  // air-stuck warnings accrued towards the punishment (switch on)

@@ -139,9 +139,6 @@ struct movesim_params_t
 	double frozenLen;
 	double frozenEvery;
 
-	// sv_rehlds_movecmd_max_null_streak for the run
-	int nullStreak;
-
 	// sv_rehlds_movecmdtime_min_scale / _max_scale for the run, 0 - keep the default
 	float minScale;
 	float maxScale;
@@ -197,7 +194,6 @@ struct movesim_packet_t
 	byte backup[2]; // [0] older, [1] newer
 };
 
-extern cvar_t sv_rehlds_movecmd_max_null_streak;
 extern cvar_t sv_rehlds_movecmdtime_min_scale;
 extern cvar_t sv_rehlds_movecmdtime_max_scale;
 extern cvar_t sv_rehlds_movecmdtime_budget_max;
@@ -347,7 +343,6 @@ static void MoveSim_Run(const movesim_params_t *p, movesim_result_t *res)
 	edict_t *savedPlayer = sv_player;
 	double savedRealtime = realtime;
 	qboolean savedPaused = g_psv.paused;
-	float savedNullStreak = sv_rehlds_movecmd_max_null_streak.value;
 	float savedMinScale = sv_rehlds_movecmdtime_min_scale.value;
 	float savedMaxScale = sv_rehlds_movecmdtime_max_scale.value;
 	float savedBudgetMax = sv_rehlds_movecmdtime_budget_max.value;
@@ -370,7 +365,6 @@ static void MoveSim_Run(const movesim_params_t *p, movesim_result_t *res)
 	g_psvs.maxclientslimit = MAX_CLIENTS;
 	sv_player = &s_simPlayer;
 	g_psv.paused = FALSE;
-	sv_rehlds_movecmd_max_null_streak.value = (float)p->nullStreak;
 	sv_rehlds_movecmdtime_budget_max.value = p->budgetMax;
 	sv_rehlds_movecmdtime_speedhack_budget.value = (float)p->speedhackBudget;
 	sv_rehlds_movecmdtime_speedhack_warnings.value = (float)p->speedhackWarnings;
@@ -530,7 +524,6 @@ static void MoveSim_Run(const movesim_params_t *p, movesim_result_t *res)
 	sv_player = savedPlayer;
 	realtime = savedRealtime;
 	g_psv.paused = savedPaused;
-	sv_rehlds_movecmd_max_null_streak.value = savedNullStreak;
 	sv_rehlds_movecmdtime_min_scale.value = savedMinScale;
 	sv_rehlds_movecmdtime_max_scale.value = savedMaxScale;
 	sv_rehlds_movecmdtime_budget_max.value = savedBudgetMax;
@@ -545,12 +538,12 @@ static void MoveSim_Run(const movesim_params_t *p, movesim_result_t *res)
 static void MoveSim_Check(const char *what, bool cond, const movesim_result_t *res)
 {
 	char msg[512];
-	Q_snprintf(msg, sizeof(msg), "%s (rate=%.3f win=%.1fs slow=%u speed=%u clamps=%u dropped=%u/%u exclGap=%llums lostEst=%llums late=%llums null=%u frz=%u air=%u/%llums)",
+	Q_snprintf(msg, sizeof(msg), "%s (rate=%.3f win=%.1fs slow=%u speed=%u clamps=%u dropped=%u/%u exclGap=%llums lostEst=%llums late=%llums frz=%u air=%u/%llums)",
 		what, res->info.rate, res->info.winSec, res->info.detectSlow, res->info.detectSpeed,
 		res->info.budgetClamps, res->dropped, res->judged,
 		(unsigned long long)res->info.exclGapMs, (unsigned long long)res->info.lostEstMs,
 		(unsigned long long)res->info.lateUsedMs,
-		res->info.nullDrops, res->info.frozenCmds,
+		res->info.frozenCmds,
 		res->info.airstuckCount, (unsigned long long)res->info.airstuckMs);
 	CHECK(msg, cond);
 }
@@ -695,8 +688,8 @@ TEST(MoveCmdTimeLevelChange, MoveCmdTime, 5000)
 
 // A freeze plugin sets FL_FROZEN, the engine zeroes the msec of the
 // player's commands while the client keeps sending them. Those zeros are
-// the server's, not an air-stuck client's: they are no null streak (the
-// commands run, as in the stock engine) and no slowdown.
+// the server's, not an air-stuck client's: the commands run, as in the
+// stock engine, and they are no slowdown.
 TEST(MoveCmdTimeFrozenByServer, MoveCmdTime, 5000)
 {
 	movesim_params_t p;
@@ -705,18 +698,17 @@ TEST(MoveCmdTimeFrozenByServer, MoveCmdTime, 5000)
 	p.seconds = 90.0;
 	p.frozenAt = 20.0;
 	p.frozenLen = 30.0;
-	p.nullStreak = 20;
 	MoveSim_Run(&p, &res);
 
 	MoveSim_Check("server-zeroed commands are counted as frozen", res.info.frozenCmds > 0, &res);
-	MoveSim_Check("server-zeroed commands are no null streak", res.info.nullDrops == 0 && res.dropped == 0, &res);
+	MoveSim_Check("server-zeroed commands are not dropped", res.dropped == 0, &res);
 	MoveSim_Check("a server freeze is not slowmo", res.info.detectSlow == 0, &res);
 	MoveSim_Check("a server freeze is not air-stuck", res.info.airstuckCount == 0, &res);
 	MoveSim_Check("speed after the freeze is real", res.info.rate > 0.98 && res.info.rate < 1.02, &res);
 }
 
-// air-stuck: commands keep coming with no game time in them. The null
-// streak limit drops them, the hang must still show in the speed window.
+// air-stuck: commands keep coming with no game time in them, the hang
+// must show in the speed window.
 TEST(MoveCmdTimeAirstuck, MoveCmdTime, 5000)
 {
 	movesim_params_t p;
@@ -724,13 +716,11 @@ TEST(MoveCmdTimeAirstuck, MoveCmdTime, 5000)
 	MoveSim_Defaults(&p);
 	p.stuckAt = 40.0;
 	p.stuckLen = 6.0;
-	p.nullStreak = 20;
 	MoveSim_Run(&p, &res);
 
 	MoveSim_Check("air-stuck is detected once", res.info.airstuckCount == 1, &res);
 	MoveSim_Check("air-stuck duration is measured", res.info.airstuckMs >= 4500 && res.info.airstuckMs <= 6500, &res);
 	MoveSim_Check("the hang is visible to the speed window", res.info.winSec >= 50.0 && res.info.rate < 0.95, &res);
-	MoveSim_Check("zero-time commands past the streak limit are dropped", res.info.nullDrops > 0, &res);
 }
 
 TEST(MoveCmdTimeAirstuckTicks, MoveCmdTime, 5000)
@@ -741,7 +731,6 @@ TEST(MoveCmdTimeAirstuckTicks, MoveCmdTime, 5000)
 	p.stuckAt = 40.0;
 	p.stuckLen = 6.0;
 	p.stuckTickEvery = 20;
-	p.nullStreak = 20;
 	MoveSim_Run(&p, &res);
 
 	MoveSim_Check("air-stuck with a 1ms tick every 20 commands is detected", res.info.airstuckCount == 1, &res);
@@ -758,7 +747,6 @@ TEST(MoveCmdTimeAirstuckFakeLoss, MoveCmdTime, 5000)
 	p.stuckLen = 6.0;
 	p.numBackup = 0;
 	p.stuckSkipEvery = 5;
-	p.nullStreak = 20;
 	MoveSim_Run(&p, &res);
 
 	MoveSim_Check("air-stuck under faked loss is detected", res.info.airstuckCount == 1, &res);
@@ -774,7 +762,6 @@ TEST(MoveCmdTimeAirstuckHeld, MoveCmdTime, 5000)
 	p.stuckLen = 8.0;
 	p.holdEvery = 0.8;
 	p.holdLen = 0.6;
-	p.nullStreak = 20;
 	MoveSim_Run(&p, &res);
 
 	MoveSim_Check("air-stuck released in held bursts is detected", res.info.airstuckCount >= 1, &res);
@@ -789,10 +776,9 @@ TEST(MoveCmdTimeHighFps2000, MoveCmdTime, 5000)
 	MoveSim_Defaults(&p);
 	p.fps = 2000;
 	p.cmdsPerPacket = 20;
-	p.nullStreak = 20;
 	MoveSim_Run(&p, &res);
 
-	MoveSim_Check("2000 fps is not air-stuck", res.info.airstuckCount == 0 && res.info.nullDrops == 0, &res);
+	MoveSim_Check("2000 fps is not air-stuck", res.info.airstuckCount == 0, &res);
 	MoveSim_Check("2000 fps is measured at real speed", res.info.rate > 0.98 && res.info.rate < 1.02, &res);
 }
 
@@ -807,7 +793,6 @@ TEST(MoveCmdTimeHighFps2000Afk, MoveCmdTime, 5000)
 	p.cmdsPerPacket = 20;
 	p.silenceAt = 20.0;
 	p.silenceLen = 5.0;
-	p.nullStreak = 20;
 	MoveSim_Run(&p, &res);
 
 	MoveSim_Check("a dead connection at 2000 fps is not air-stuck", res.info.airstuckCount == 0, &res);
@@ -825,7 +810,6 @@ TEST(MoveCmdTimeHighFps2000Held, MoveCmdTime, 5000)
 	p.holdEvery = 3.0;
 	p.holdLen = 0.7;
 	p.releasePerMs = 1;
-	p.nullStreak = 20;
 	MoveSim_Run(&p, &res);
 
 	MoveSim_Check("held bursts at 2000 fps are not air-stuck", res.info.airstuckCount == 0, &res);
@@ -842,7 +826,6 @@ TEST(MoveCmdTimeHighFps2000Hitch, MoveCmdTime, 5000)
 	p.cmdsPerPacket = 20;
 	p.hitchAt = 20.0;
 	p.hitchLen = 1.5;
-	p.nullStreak = 20;
 	MoveSim_Run(&p, &res);
 
 	MoveSim_Check("a client hitch at 2000 fps is not air-stuck", res.info.airstuckCount == 0, &res);
@@ -858,7 +841,6 @@ TEST(MoveCmdTimeHighFpsHeavyLoss, MoveCmdTime, 5000)
 	p.fps = 2000;
 	p.cmdsPerPacket = 20;
 	p.lossPermille = 900;
-	p.nullStreak = 20;
 	MoveSim_Run(&p, &res);
 
 	MoveSim_Check("90% loss at 2000 fps is not air-stuck", res.info.airstuckCount == 0, &res);
@@ -875,7 +857,6 @@ TEST(MoveCmdTimeFrozenPulses, MoveCmdTime, 5000)
 	p.seconds = 90.0;
 	p.frozenEvery = 1.0;
 	p.frozenLen = 0.3;
-	p.nullStreak = 20;
 	MoveSim_Run(&p, &res);
 
 	MoveSim_Check("frequent short freezes are counted as frozen", res.info.frozenCmds > 0, &res);
@@ -990,12 +971,10 @@ TEST(MoveCmdTimeAirstuckOff, MoveCmdTime, 5000)
 	MoveSim_Defaults(&p);
 	p.stuckAt = 40.0;
 	p.stuckLen = 6.0;
-	p.nullStreak = 20;
 	p.debug = 0;
 	MoveSim_Run(&p, &res);
 
-	MoveSim_Check("air-stuck off: not tracked, the null streak limit still works",
-		res.info.airstuckCount == 0 && res.info.nullDrops > 0, &res);
+	MoveSim_Check("air-stuck off: not tracked", res.info.airstuckCount == 0, &res);
 }
 
 // observation switched on, off and on again mid-game on a lossy network:
@@ -1146,7 +1125,6 @@ TEST(MoveCmdTimeAirstuckLong, MoveCmdTime, 5000)
 	p.seconds = 80.0;
 	p.stuckAt = 20.0;
 	p.stuckLen = 36.0;
-	p.nullStreak = 20;
 	MoveSim_Run(&p, &res);
 
 	MoveSim_Check("a 36s air-stuck accrues 7 warnings", res.info.airstuckCount == 7, &res);

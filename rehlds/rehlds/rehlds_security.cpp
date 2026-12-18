@@ -27,7 +27,6 @@ const unsigned int MAX_DLFILE_EMPTY_STRIKES = 100;
 const float DLFILE_BUCKET_MARGIN = 16.0f;
 
 cvar_t sv_rehlds_movecmd_max_ticks = { "sv_rehlds_movecmd_max_ticks", "64", 0, 64.0f, NULL };
-cvar_t sv_rehlds_movecmd_max_null_streak = { "sv_rehlds_movecmd_max_null_streak", "0", 0, 0.0f, NULL };
 cvar_t sv_rehlds_movecmd_clamp_interp = { "sv_rehlds_movecmd_clamp_interp", "1", 0, 1.0f, NULL };
 // movecmdtime: switches (the reaction to a cheat) are off by default,
 // settings carry the recommended values
@@ -454,12 +453,9 @@ bool CUserCmdTimeLimiter::CheckLimits(unsigned int clientId, usercmd_t *ucmd)
 
 	// A paused server or an FL_FROZEN client (a freeze plugin): SV_ParseMove
 	// zeroed the msec of the packet's commands, and the client keeps sending
-	// them (seen live). These zeros are the server's - no null streak, no
+	// them (seen live). These zeros are the server's - no air-stuck, no
 	// speed judgment.
 	bool serverFrozen = ust->cmdsZeroed;
-	if (serverFrozen) {
-		ust->consecutiveNullCmds = 0;
-	}
 
 	// each part of the detector runs only while something uses it: its
 	// switch, or sv_rehlds_movecmdtime_debug (observation, log only)
@@ -525,35 +521,6 @@ bool CUserCmdTimeLimiter::CheckLimits(unsigned int clientId, usercmd_t *ucmd)
 		ust->ticksThisFrame++;
 	}
 
-	// null-command streak (sv_rehlds_movecmd_max_null_streak): drops zero-time
-	// commands past the limit, no warning and no punishment (that is the
-	// air-stuck tracking above). Any command with time resets the streak.
-	// legitimate >1000 FPS clients may occasionally send msec=0 due to byte truncation,
-	// but only illegitimate clients send long unbroken streaks of zero time.
-	// A dropped command does not run, yet the real time it covers stays in
-	// the speed window as time with no client time in it: the hang must not
-	// vanish from the measurement.
-	bool nullDrop = false;
-	if (sv_rehlds_movecmd_max_null_streak.value > 0 && !serverFrozen)
-	{
-		if (ucmd->msec == 0)
-		{
-			if (++ust->consecutiveNullCmds > (unsigned int)sv_rehlds_movecmd_max_null_streak.value) {
-				ust->nullDrops++;
-				nullDrop = true;
-				if (sv_rehlds_movecmdtime_debug.value >= 2.0f && realtime - ust->lastDropLogTime >= 5.0) {
-					ust->lastDropLogTime = realtime;
-					MCmd_Log("DROP-NULL name=%s total=%u streak=%u (cmd dropped)",
-						cl->name, ust->nullDrops, ust->consecutiveNullCmds);
-				}
-			}
-		}
-		else
-		{
-			ust->consecutiveNullCmds = 0; // reset streak on valid time
-		}
-	}
-
 	// check lerp_msec bounds
 	if (sv_rehlds_movecmd_clamp_interp.value > 0) {
 		int maxexinterp = cl->proxy ? (MAX_EX_INTERP_SPECTATOR * 1000.0f) : (MAX_EX_INTERP * 1000.0f);
@@ -575,7 +542,7 @@ bool CUserCmdTimeLimiter::CheckLimits(unsigned int clientId, usercmd_t *ucmd)
 
 	if (!measure && !budget) {
 		ust->measureOn = false;
-		return nullDrop;
+		return false;
 	}
 
 	// switched on mid-game: what was gathered while off (or before it was
@@ -601,7 +568,7 @@ bool CUserCmdTimeLimiter::CheckLimits(unsigned int clientId, usercmd_t *ucmd)
 		bool firstCmd = (ust->lastUpdateTime == 0);
 		ust->lastUpdateTime = now;
 		ApplyBudget(cl, ust, ucmd, gapMs, firstCmd);
-		return nullDrop;
+		return false;
 	}
 
 	// first command after a clockwindow ignore window; vanilla skipped every
@@ -853,14 +820,14 @@ bool CUserCmdTimeLimiter::CheckLimits(unsigned int clientId, usercmd_t *ucmd)
 			// to the commands, which a slowmo verdict cannot tell apart from
 			// a slowed client - adj is the speed with it given back
 			int pingDelta = WindowPingDelta(ust);
-			MCmd_Log("WARN name=%s type=%s total=%u rate=%.2f winSec=%.1f avgMsec=%.1f fps~%.0f loss=%u cw=%u drops(t=%u n=%u i=%u) ping=(%d d:%+d adj:%.2f)",
+			MCmd_Log("WARN name=%s type=%s total=%u rate=%.2f winSec=%.1f avgMsec=%.1f fps~%.0f loss=%u cw=%u drops(t=%u i=%u) ping=(%d d:%+d adj:%.2f)",
 				cl->name,
 				(abuseType == ABUSE_SPEEDHACK) ? "speedhack" : "slowmo",
 				ust->telemWarn[(int)abuseType],
 				rate, winSec, ust->avgMsec,
 				(ust->avgMsec >= 0.1) ? (1000.0 / ust->avgMsec) : 0.0,
 				(unsigned int)cl->packet_loss,
-				ust->cwCount, ust->ticksDrops, ust->nullDrops, ust->interpDrops,
+				ust->cwCount, ust->ticksDrops, ust->interpDrops,
 				SV_CalcPing(cl), pingDelta, ((double)dMsec + pingDelta) / (double)dWall);
 		}
 
@@ -919,7 +886,7 @@ bool CUserCmdTimeLimiter::CheckLimits(unsigned int clientId, usercmd_t *ucmd)
 			}
 		}
 
-		return nullDrop;
+		return false;
 	}
 	else
 	{
@@ -939,7 +906,7 @@ bool CUserCmdTimeLimiter::CheckLimits(unsigned int clientId, usercmd_t *ucmd)
 		}
 	}
 
-	return nullDrop;
+	return false;
 }
 
 void CUserCmdTimeLimiter::TrackNullSpan(unsigned int clientId, usercmd_state_t *ust, unsigned int msec, uint64_t now)
@@ -979,8 +946,8 @@ void CUserCmdTimeLimiter::TrackNullSpan(unsigned int clientId, usercmd_state_t *
 					}
 					client_t *cl = &g_psvs.clients[clientId];
 					if (sv_rehlds_movecmdtime_debug.value >= 1.0f) {
-						MCmd_Log("WARN name=%s type=airstuck total=%u stuck=%.1fs nullDrops=%u (commands keep coming with no game time)",
-							cl->name, ust->airstuckCount, ust->stuckMs / 1000.0, ust->nullDrops);
+						MCmd_Log("WARN name=%s type=airstuck total=%u stuck=%.1fs (commands keep coming with no game time)",
+							cl->name, ust->airstuckCount, ust->stuckMs / 1000.0);
 					}
 
 					// an air-stuck span is a cheat on its own: honest clients
@@ -1126,14 +1093,14 @@ void CUserCmdTimeLimiter::DumpClientState(unsigned int clientId)
 
 	// clockRate drifts permanently after speedhack sessions (reported msec
 	// cannot be unreported) - rate above is the live metric
-	MCmd_Log("STATE name=%s rate=%.2f winSec=%.0f clockRate=%.2f perMsec=%.1f fps~%.0f loss=%u twarn=(s:%u m:%u) drops=(t:%u n:%u i:%u a:%u/%u) bcl=%u sskip=%u cw=%u skipped=%u restarts=%u lost=(r:%u l:%u est:%.0fs cut:%.1fs) excl=(g:%.0fs late:%.1fs) air=(n:%u t:%.0fs) frz=%u ping=(%d d:%+d adj:%.2f) msec=%llums age=%.0fs",
+	MCmd_Log("STATE name=%s rate=%.2f winSec=%.0f clockRate=%.2f perMsec=%.1f fps~%.0f loss=%u twarn=(s:%u m:%u) drops=(t:%u i:%u a:%u/%u) bcl=%u sskip=%u cw=%u skipped=%u restarts=%u lost=(r:%u l:%u est:%.0fs cut:%.1fs) excl=(g:%.0fs late:%.1fs) air=(n:%u t:%.0fs) frz=%u ping=(%d d:%+d adj:%.2f) msec=%llums age=%.0fs",
 		cl->name,
 		info.rate, info.winSec, clockRate,
 		ust->avgMsec,
 		(ust->avgMsec >= 0.1) ? (1000.0 / ust->avgMsec) : 0.0,
 		(unsigned int)cl->packet_loss,
 		ust->telemWarn[ABUSE_SPEEDHACK], ust->telemWarn[ABUSE_SLOWMO],
-		ust->ticksDrops, ust->nullDrops, ust->interpDrops,
+		ust->ticksDrops, ust->interpDrops,
 		ust->abuseDrops[ABUSE_SPEEDHACK], ust->abuseDrops[ABUSE_SLOWMO],
 		ust->budgetClamps,
 		ust->stallImmuneSkipped,
@@ -1305,7 +1272,6 @@ void CUserCmdTimeLimiter::GetMeasureInfo(unsigned int clientId, measure_info_t *
 	info->warnSpeed = ust->warnings[ABUSE_SPEEDHACK];
 	info->warnSlow = ust->warnings[ABUSE_SLOWMO];
 	info->warnAirstuck = ust->airstuckWarnings;
-	info->nullDrops = ust->nullDrops;
 	info->frozenCmds = ust->frozenCmds;
 	info->airstuckCount = ust->airstuckCount;
 	info->airstuckMs = ust->airstuckMs;
@@ -1448,7 +1414,6 @@ void Rehlds_Security_Init() {
 	Cvar_RegisterVariable(&sv_rehlds_dlfile_punish);
 
 	Cvar_RegisterVariable(&sv_rehlds_movecmd_max_ticks);
-	Cvar_RegisterVariable(&sv_rehlds_movecmd_max_null_streak);
 	Cvar_RegisterVariable(&sv_rehlds_movecmd_clamp_interp);
 	Cvar_RegisterVariable(&sv_rehlds_movecmdtime_max_scale);
 	Cvar_RegisterVariable(&sv_rehlds_movecmdtime_min_scale);
