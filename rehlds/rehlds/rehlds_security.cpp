@@ -525,7 +525,9 @@ bool CUserCmdTimeLimiter::CheckLimits(unsigned int clientId, usercmd_t *ucmd)
 		ust->ticksThisFrame++;
 	}
 
-	// air-stuck (consecutive 0 msec commands)
+	// null-command streak (sv_rehlds_movecmd_max_null_streak): drops zero-time
+	// commands past the limit, no warning and no punishment (that is the
+	// air-stuck tracking above). Any command with time resets the streak.
 	// legitimate >1000 FPS clients may occasionally send msec=0 due to byte truncation,
 	// but only illegitimate clients send long unbroken streaks of zero time.
 	// A dropped command does not run, yet the real time it covers stays in
